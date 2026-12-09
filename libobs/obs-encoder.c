@@ -366,7 +366,7 @@ static int lcm(int a, int b)
 	return (a / gcd(a, b)) * b;
 }
 
-static void add_connection(struct obs_encoder *encoder)
+static bool add_connection(struct obs_encoder *encoder)
 {
 	if (encoder->info.type == OBS_ENCODER_AUDIO) {
 		struct audio_convert_info audio_info = {0};
@@ -378,7 +378,11 @@ static void add_connection(struct obs_encoder *encoder)
 		get_video_info(encoder, &info);
 
 		if (gpu_encode_available(encoder)) {
-			start_gpu_encode(encoder);
+			if (!start_gpu_encode(encoder)) {
+				blog(LOG_ERROR, "Failed to start GPU encoding for encoder '%s'",
+				     encoder->context.name);
+				return false;
+			}
 		} else {
 			start_raw_video(encoder->media, &info, encoder->frame_rate_divisor, receive_video, encoder);
 		}
@@ -407,6 +411,7 @@ static void add_connection(struct obs_encoder *encoder)
 	}
 
 	set_encoder_active(encoder, true);
+	return true;
 }
 
 void obs_encoder_group_actually_destroy(obs_encoder_group_t *group);
@@ -806,13 +811,13 @@ void pause_reset(struct pause_data *pause)
 	pthread_mutex_unlock(&pause->mutex);
 }
 
-static inline void obs_encoder_start_internal(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param)
+static inline bool obs_encoder_start_internal(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param)
 {
 	struct encoder_callback cb = {false, new_packet, param};
 	bool first = false;
 
 	if (!encoder->context.data || !encoder->media)
-		return;
+		return false;
 
 	pthread_mutex_lock(&encoder->callbacks_mutex);
 
@@ -829,20 +834,36 @@ static inline void obs_encoder_start_internal(obs_encoder_t *encoder, encoded_ca
 		pause_reset(&encoder->pause);
 
 		encoder->cur_pts = 0;
-		add_connection(encoder);
+		if (!add_connection(encoder)) {
+			/* A callback left registered makes the next obs_encoder_stop run
+			 * stop_gpu_encode, which waits on an event free_gpu_encoding already
+			 * destroyed. That segfaults on POSIX. */
+			pthread_mutex_lock(&encoder->callbacks_mutex);
+			da_free(encoder->callbacks);
+			pthread_mutex_unlock(&encoder->callbacks_mutex);
+			obs_encoder_shutdown(encoder);
+			encoder->initialized = false;
+			return false;
+		}
 	}
+
+	return true;
 }
 
-void obs_encoder_start(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param)
+bool obs_encoder_start(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param)
 {
+	bool success;
+
 	if (!obs_encoder_valid(encoder, "obs_encoder_start"))
-		return;
+		return false;
 	if (!obs_ptr_valid(new_packet, "obs_encoder_start"))
-		return;
+		return false;
 
 	pthread_mutex_lock(&encoder->init_mutex);
-	obs_encoder_start_internal(encoder, new_packet, param);
+	success = obs_encoder_start_internal(encoder, new_packet, param);
 	pthread_mutex_unlock(&encoder->init_mutex);
+
+	return success;
 }
 
 void obs_encoder_stop(obs_encoder_t *encoder, encoded_callback_t new_packet, void *param)

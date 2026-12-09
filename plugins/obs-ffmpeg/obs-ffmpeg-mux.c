@@ -1095,7 +1095,11 @@ static bool replay_buffer_start(void *data)
 	os_atomic_set_bool(&stream->active, true);
 	os_atomic_set_bool(&stream->capturing, true);
 	stream->total_bytes = 0;
-	obs_output_begin_data_capture(stream->output, 0);
+	if (!obs_output_begin_data_capture(stream->output, 0)) {
+		os_atomic_set_bool(&stream->active, false);
+		os_atomic_set_bool(&stream->capturing, false);
+		return false;
+	}
 
 	return true;
 }

@@ -2436,13 +2436,15 @@ static inline void start_audio_encoders(struct obs_output *output, encoded_callb
 	}
 }
 
-static inline void start_video_encoders(struct obs_output *output, encoded_callback_t encoded_callback)
+static inline bool start_video_encoders(struct obs_output *output, encoded_callback_t encoded_callback)
 {
 	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		if (output->video_encoders[i]) {
-			obs_encoder_start(output->video_encoders[i], encoded_callback, output);
-		}
+		if (output->video_encoders[i] &&
+		    !obs_encoder_start(output->video_encoders[i], encoded_callback, output))
+			return false;
 	}
+
+	return true;
 }
 
 static inline void start_raw_audio(obs_output_t *output)
@@ -2485,7 +2487,10 @@ static inline bool preserve_active(struct obs_output *output)
 	return (output->delay_flags & OBS_OUTPUT_DELAY_PRESERVE) != 0;
 }
 
-static void hook_data_capture(struct obs_output *output)
+static inline void stop_audio_encoders(obs_output_t *output, encoded_callback_t encoded_callback);
+static inline void stop_video_encoders(obs_output_t *output, encoded_callback_t encoded_callback);
+
+static bool hook_data_capture(struct obs_output *output)
 {
 	encoded_callback_t encoded_callback;
 	bool has_video = flag_video(output);
@@ -2513,8 +2518,15 @@ static void hook_data_capture(struct obs_output *output)
 
 		if (has_audio)
 			start_audio_encoders(output, encoded_callback);
-		if (has_video)
-			start_video_encoders(output, encoded_callback);
+		if (has_video && !start_video_encoders(output, encoded_callback)) {
+			stop_video_encoders(output, encoded_callback);
+			if (has_audio)
+				stop_audio_encoders(output, encoded_callback);
+			os_atomic_set_bool(&output->delay_active, false);
+			output->active_delay_ns = 0;
+			obs_output_set_last_error(output, "Failed to start video encoder");
+			return false;
+		}
 	} else {
 		if (has_video)
 			start_raw_video(output->video, obs_output_get_video_conversion(output), 1,
@@ -2522,6 +2534,8 @@ static void hook_data_capture(struct obs_output *output)
 		if (has_audio)
 			start_raw_audio(output);
 	}
+
+	return true;
 }
 
 static inline void signal_start(struct obs_output *output)
@@ -2779,7 +2793,10 @@ bool obs_output_begin_data_capture(obs_output_t *output, uint32_t flags)
 		pair_encoders(output);
 
 	os_atomic_set_bool(&output->data_active, true);
-	hook_data_capture(output);
+	if (!hook_data_capture(output)) {
+		os_atomic_set_bool(&output->data_active, false);
+		return false;
+	}
 
 	calculate_batch_size(output);
 
