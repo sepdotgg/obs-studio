@@ -588,8 +588,12 @@ static inline bool download_frame(struct obs_core_video_mix *video, int prev_tex
 	for (int channel = 0; channel < NUM_CHANNELS; ++channel) {
 		gs_stagesurf_t *surface = video->active_copy_surfaces[prev_texture][channel];
 		if (surface) {
-			if (!gs_stagesurface_map(surface, &frame->data[channel], &frame->linesize[channel]))
+			if (!gs_stagesurface_map(surface, &frame->data[channel], &frame->linesize[channel])) {
+				/* D3D11 rebuilds a removed device inside the failed map, and the rebuilt
+				 * staging surfaces hold no frames. */
+				memset(video->textures_copied, 0, sizeof(video->textures_copied));
 				return false;
+			}
 
 			video->mapped_surfaces[channel] = surface;
 		}
@@ -902,6 +906,14 @@ static inline void output_frame(struct obs_core_video_mix *video)
 	if (raw_active && frame_ready) {
 		struct obs_vframe_info vframe_info;
 		deque_pop_front(&video->vframe_info_buffer, &vframe_info, sizeof(vframe_info));
+
+		/* Entries queue up while download_frame fails. Encoders derive pts from the number of
+		 * frames they receive. This frame takes every queued count. */
+		while (video->vframe_info_buffer.size) {
+			struct obs_vframe_info next;
+			deque_pop_front(&video->vframe_info_buffer, &next, sizeof(next));
+			vframe_info.count += next.count;
+		}
 
 		frame.timestamp = vframe_info.timestamp;
 		profile_start(output_frame_output_video_data_name);

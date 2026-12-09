@@ -2863,7 +2863,13 @@ enum gs_color_format gs_stagesurface_get_color_format(const gs_stagesurf_t *stag
 bool gs_stagesurface_map(gs_stagesurf_t *stagesurf, uint8_t **data, uint32_t *linesize)
 {
 	D3D11_MAPPED_SUBRESOURCE map;
-	if (FAILED(stagesurf->device->context->Map(stagesurf->texture, 0, D3D11_MAP_READ, 0, &map))) {
+	const HRESULT hr = stagesurf->device->context->Map(stagesurf->texture, 0, D3D11_MAP_READ, 0, &map);
+	/* device_present runs only when a display renders. Without one, a read Map
+	 * is the only call on the raw frame path that reports a removed device. */
+	if (hr == DXGI_ERROR_DEVICE_REMOVED) {
+		stagesurf->device->RebuildDevice();
+	}
+	if (FAILED(hr)) {
 		return false;
 	}
 
